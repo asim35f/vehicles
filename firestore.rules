@@ -1,0 +1,64 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function path(c, id) { return /databases/$(db)/documents/$(c)/$(id); }
+    // The first person to complete "Set up as owner" is the owner, for good.
+    function isOwner() {
+      return signedIn() && existsAfter(path('meta', 'setup'))
+        && getAfter(path('meta', 'setup')).data.ownerUid == uid();
+    }
+    function isDriver() {
+      return signedIn() && exists(path('users', uid()))
+        && get(path('users', uid())).data.role == 'driver'
+        && get(path('users', uid())).data.active == true;
+    }
+    // Day number in Pakistan time. Drivers enter today or yesterday; one
+    // more day is allowed for entries that waited for internet.
+    function todayNum() { return int(math.floor((request.time.toMillis() + 18000000) / 86400000.0)); }
+    function openDay(n) { return n is int && n <= todayNum() && n >= todayNum() - 2; }
+
+    match /meta/setup {
+      allow get: if true;
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['ownerUid'])
+        && request.resource.data.ownerUid == uid();
+    }
+    match /settings/{id} {
+      allow read: if isOwner() || isDriver();
+      allow write: if isOwner();
+    }
+    match /vehicles/{id} {
+      allow read: if isOwner() || isDriver();
+      allow write: if isOwner();
+    }
+    match /users/{id} {
+      allow read: if isOwner() || (signedIn() && id == uid());
+      allow write: if isOwner();
+    }
+    match /pins/{id} {
+      allow read, write: if isOwner();
+    }
+    match /days/{id} {
+      allow read: if isOwner() || (isDriver() && resource.data.driverUid == uid());
+      allow create, update: if isOwner() || (isDriver()
+        && request.resource.data.keys().hasOnly(['dayNum', 'vehicleId', 'driverUid', 'items'])
+        && request.resource.data.driverUid == uid()
+        && request.resource.data.vehicleId is string
+        && request.resource.data.items is map
+        && openDay(request.resource.data.dayNum)
+        && id == string(request.resource.data.dayNum) + '_' + request.resource.data.vehicleId + '_' + uid());
+      allow delete: if isOwner();
+    }
+    match /payments/{id} {
+      allow read: if isOwner() || (isDriver() && resource.data.driverUid == uid());
+      allow write: if isOwner();
+    }
+    match /photos/{id} {
+      allow get: if isOwner() || (isDriver() && resource.data.driverUid == uid());
+      allow create: if (isOwner() || (isDriver() && request.resource.data.driverUid == uid()))
+        && request.resource.data.img is string && request.resource.data.img.size() < 400000;
+      allow delete: if isOwner();
+    }
+  }
+}
